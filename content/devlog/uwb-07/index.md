@@ -1,45 +1,46 @@
 ---
-title: "[UWB 7] BU04 3개 + ESP32-S3: 웹 시각화, 캘리브레이션, 필터"
+title: "[UWB] 7. 마인크래프트 나침반 - BU04 3개, 캘리브레이션, 필터"
 date: 2026-05-13T23:20:00+09:00
 draft: false
-summary: "UART 개수 제약으로 ESP32-S3로 교체하고, 웹 시각화와 캘리브레이션 지그를 만들었다. 재부팅과 간섭 문제를 해결하고 노이즈 필터를 시도했다."
+summary: "ESP32 S3로 BU04 3개 연결, 웹 시각화, 캘리브레이션 지그 제작, 재부팅 문제 해결, 필터 공부."
 tags: ["uwb", "esp32-s3", "webserver", "calibration", "kalman-filter"]
 series: ["UWB Compass"]
 series_order: 8
 ---
 
-간단할 거라 생각했지만, 하다 보니 생각보다 문제가 많았다.
+미루고 미루고 미루다 이제서야 작성해보기 시작.
 
-## 시스템 구조
+간단할 거라 생각했지만, 하다 보니 생각보다 문제점들이 많았음.
 
-{{< mermaid >}}
-graph LR
-  A0[BU04 Anchor 0] -- UART --> E[ESP32-S3 Mini]
-  A1[BU04 Anchor 1] -- UART --> E
-  A2[BU04 Anchor 2] -- UART --> E
-  E -- Wi-Fi --> W[웹 브라우저 시각화]
-{{< /mermaid >}}
+## 첫 번째 관문은 하드웨어 UART
 
-BU04가 Tag의 위치 정보를 측정해 UART로 보내면, ESP32가 이를 받아 처리하고 Wi-Fi로 웹서버를 열어 시각화한다.
+내 프로젝트는 간략화하면 다음과 같은 구조임.
 
-## 문제 1: 하드웨어 UART 개수
+**BU04**(초광대역 통신장치, 거리 정보를 읽고 출력해줌) → **ESP32**(BU04가 쏴준 거리 정보를 읽어서 처리함, 일종의 중앙 처리장치) → **WiFi로 웹서버를 열어 시각화**
 
-처음 쓰던 ESP32-S2 Mini는 하드웨어 UART를 **2개**까지만 지원한다. 즉 BU04를 2개밖에 연결할 수 없다. 몇 가지 대안을 검토했다.
+이때 BU04와 ESP32는 UART라는 통신 프로토콜을 통해 정보를 주고받음.
 
-| 대안 | 판단 |
-|---|---|
-| S2 두 개를 블루투스로 마스터-슬레이브 연결 | 블루투스 속도 한계, 슬레이브 쪽 지연 시 동작 불안정 우려 |
-| BU04 2개로 240도만 구현 | 목표(360도)에 못 미침 |
-| **ESP32-S3 Mini로 교체 (UART 3개)** | **채택.** 조금 더 비싸지만 구조가 가장 단순 |
+ESP32에는 버전이 굉장히 많은데, 내가 사용하고 있었던 건 ESP32 S2 Mini.
+문제는 얘가 하드웨어 UART를 2개까지밖에 지원을 하지 않음, 즉 BU04를 2개밖에 연결할 수 없음.
 
-![ESP32-S3 Mini](p007-000.jpg "ESP32-S3 Mini")
-![기존에 쓰던 ESP32-S2 Mini](p007-002.jpg "기존에 쓰던 ESP32-S2 Mini")
+그래서 ESP32 S2를 2개 사용해서 서로 블루투스 통신을 통해 Master-Slave 모드로 사용해볼까 고민해봄
+→ 근데 블루투스 통신 속도 한계도 있고, Slave 쪽 BU04에 딜레이가 생기면 원활히 작동 안 할 거 같음
 
-## 펌웨어
+BU04가 각각 120도씩 지원하니까, 그냥 일단 2개 사용해서 240도만 구현해볼까 고민해봄
+→ 가오 상함
 
-BU04 0, 1, 2번에서 각각 JSON을 받아 좌표값만 변수에 저장하고, 웹 페이지가 `/data`로 요청하면 JSON으로 돌려주는 구조다. 웹 페이지는 50ms마다 데이터를 요청한다.
+서칭을 하다가, ESP32 S3 Mini는 UART 3개를 지원한다는 것을 알게 됨.
+좀 더 비싸지만, 바로 질러버렸음.
 
-처음에는 파싱 주기와 웹 페이지의 요청 주기를 동기화해야 하는 줄 알았다. 그런데 값은 메모리에 올라가 있고 HTML이 그때그때 가져가는 구조라 따로 동기화할 필요가 없었다. 웹 GUI(HTML/JS)는 Claude의 도움을 받아 작성했다.
+![](p007-000.jpg)
+
+요로코롬 생겨먹음.
+
+![](p007-002.jpg)
+
+이게 ESP32 S2.
+
+BU04 3개 기반으로 코드를 다시 작성해줌.
 
 ```cpp
 #include <HardwareSerial.h>
@@ -50,37 +51,67 @@ BU04 0, 1, 2번에서 각각 JSON을 받아 좌표값만 변수에 저장하고,
 HardwareSerial BU0(1);
 HardwareSerial BU1(2);
 HardwareSerial BU2(0);
+
 static const int BU0_RX_PIN = 8;
 static const int BU1_RX_PIN = 9;
 static const int BU2_RX_PIN = 10;
 
-const char* ssid = "";      // Wi-Fi 정보는 비워둠
+const char* ssid = "";
 const char* password = "";
 
 WebServer server(80);
-String buffer0 = "", buffer1 = "", buffer2 = "";
+
+String buffer0 = "";
+String buffer1 = "";
+String buffer2 = "";
+
 int currentX_0 = 0, currentY_0 = 0;
 int currentX_1 = 0, currentY_1 = 0;
 int currentX_2 = 0, currentY_2 = 0;
 
 const char* html = R"rawliteral(
-  <!-- 웹 GUI (HTML/CSS/JS) 생략 -->
+  <!-- 웹 GUI (HTML/CSS/JS) 코드는 길어서 생략 -->
 )rawliteral";
 
-// 각 Anchor의 JSON을 파싱하고 캘리브레이션 보정값을 더한다
 void parse0(String json) {
   int startIdx = json.indexOf("{");
   if (startIdx >= 0) {
     JsonDocument doc;
-    if (!deserializeJson(doc, json.substring(startIdx))) {
+    DeserializationError error = deserializeJson(doc, json.substring(startIdx));
+    if (!error) {
       currentX_0 = (int)doc["TWR"]["Xcm"] + 1;
       currentY_0 = (int)doc["TWR"]["Ycm"] - 9;
     }
   }
 }
-// parse1, parse2도 같은 구조 (보정값만 다름: +2/-15, +2/-14)
 
-void handleRoot() { server.send(50, "text/html", html); }
+void parse1(String json) {
+  int startIdx = json.indexOf("{");
+  if (startIdx >= 0) {
+    JsonDocument doc;
+    DeserializationError error = deserializeJson(doc, json.substring(startIdx));
+    if (!error) {
+      currentX_1 = (int)doc["TWR"]["Xcm"] + 2;
+      currentY_1 = (int)doc["TWR"]["Ycm"] - 15;
+    }
+  }
+}
+
+void parse2(String json) {
+  int startIdx = json.indexOf("{");
+  if (startIdx >= 0) {
+    JsonDocument doc;
+    DeserializationError error = deserializeJson(doc, json.substring(startIdx));
+    if (!error) {
+      currentX_2 = (int)doc["TWR"]["Xcm"] + 2;
+      currentY_2 = (int)doc["TWR"]["Ycm"] - 14;
+    }
+  }
+}
+
+void handleRoot() {
+  server.send(50, "text/html", html);
+}
 
 void handleData() {
   String json = "{\"x0\":" + String(currentX_0) + ",\"y0\":" + String(currentY_0) +
@@ -96,7 +127,13 @@ void setup() {
   BU2.begin(115200, SERIAL_8N1, BU2_RX_PIN, -1);
 
   WiFi.begin(ssid, password);
-  while (WiFi.status() != WL_CONNECTED) { delay(500); Serial.print("."); }
+  Serial.print("WiFi 연결 중");
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("");
+  Serial.print("IP 주소: ");
   Serial.println(WiFi.localIP());
 
   server.on("/", handleRoot);
@@ -106,83 +143,155 @@ void setup() {
 
 void loop() {
   server.handleClient();
+
   while (BU0.available()) {
     char c = BU0.read();
     buffer0 += c;
-    if (c == '\n' || c == '\r') { parse0(buffer0); buffer0 = ""; }
-    if (buffer0.length() > 512) buffer0 = "";   // 버퍼 상한
+    if (c == '\n' || c == '\r') {
+      parse0(buffer0);
+      buffer0 = "";
+    }
+    if (buffer0.length() > 512) buffer0 = "";
   }
-  // BU1, BU2도 같은 방식으로 처리
+
+  while (BU1.available()) {
+    char c = BU1.read();
+    buffer1 += c;
+    if (c == '\n' || c == '\r') {
+      parse1(buffer1);
+      buffer1 = "";
+    }
+    if (buffer1.length() > 512) buffer1 = "";
+  }
+
+  while (BU2.available()) {
+    char c = BU2.read();
+    buffer2 += c;
+    if (c == '\n' || c == '\r') {
+      parse2(buffer2);
+      buffer2 = "";
+    }
+    if (buffer2.length() > 512) buffer2 = "";
+  }
 }
 ```
 
-<!-- TODO: 전체 코드(웹 GUI 포함)를 GitHub 저장소에 올리고 링크 추가 -->
+GUI는 클로드의 도움으로 작성하였음.
 
-## 문제 2: 캘리브레이션
+BU04 0, 1, 2번 각각에서 json을 받아와서 각각 parsing해서 좌표값만 변수에 넣고
+다시 웹에 json 형태로 건네주게 됨.
 
-BU04에서 받은 값을 그대로 쓰면 기준 좌표계가 중심점에 맞춰져 있지 않아서, 실제 거리와 다른 엉뚱한 값이 나온다. 그래서 기준 좌표계에 맞춰 보정할 수 있도록 **캘리브레이션 지그**를 만들었다.
+일단 새로고침 빈도는 50ms. parsing해서 뿌려주는 빈도랑 html 빈도가 같더라도,
+동기화해주지 않으면 못 불러오는 구조인 줄 알았는데, 메모리에 올려두면 html이 불러들이는 구조라 걱정하지 않아도 됨.
 
-- 중앙의 Anchor 받침대를 조인트로 꽂을 수 있게 했다.
-- 세 면 각각 8cm 거리에 Tag를 꽂을 수 있는 형태다.
-- 각 Anchor와 마주 볼 때의 좌표를 (0, 9.2)로 설정했다. 받침대 중심에서 각 Anchor까지 거리가 약 1.2cm이기 때문이다.
+잘된다 ㅎ.
 
-위 코드의 `+1, -9` 같은 값이 이 지그로 구한 보정값이다.
+## 두 번째 문제는 캘리브레이션
 
-![캘리브레이션 지그 모델링](p011-004.jpg "캘리브레이션 지그 모델링")
-![출력한 지그](p012-006.jpg "출력한 지그")
+BU04를 처음 상태 그대로 데이터를 받아오면 기준 좌표계가 중심점에 맞춰져 있지 않기 때문에
+물리적 기준 거리 대신 엉뚱한 값들을 뱉어냄.
 
-![지그에 장착해 테스트](p013-008.jpg "지그에 장착해 테스트")
+그러므로 하드웨어 캘리브레이션 장치 같은 걸 제작해서 기준 좌표계를 기준으로 보정해주어야 함.
 
-깔끔하진 않지만 우선 동작하는 게 먼저다. 잘 동작한다. 좌표가 튀어 보이는 건 Tag가 해당 Anchor의 커버리지를 벗어났기 때문이다.
+![](p011-004.jpg)
 
-## 문제 3: Wi-Fi 연결 중 재부팅
+그래서 이렇게 제작해줌.
 
-BU04 3개를 ESP32-S3에 묶고 전원까지 공급한 상태로 웹서버를 돌리자, Wi-Fi 연결 단계에서 재부팅이 반복됐다.
+중앙 앵커 받침대에 조인트를 뚫어서 꽂을 수 있도록 하고
+세 면 각각 8cm 간격에 tag를 꽂을 수 있는 형태.
 
-![Wi-Fi 연결 단계에서 반복되는 재부팅](p013-012.jpg "Wi-Fi 연결 단계에서 반복되는 재부팅")
+Anchor 0, 1, 2와 마주 보고 있을 때의 좌표를 (0, 9.2)로 설정
+(받침대의 정중앙점과 Anchor 0, 1, 2까지의 거리가 1.2cm 정도 되므로)
 
-| 가설 | 시도 | 결과 |
-|---|---|---|
-| 처리 속도 한계 | 새로고침 주기 늘리기 | 변화 없음 |
-| USB UART와 부팅 시 충돌 | 외부 전원으로 공급 | 변화 없음 |
-| **ESP32의 전원 공급 부족** | S3에는 UART만 연결하고, BU04 전원은 별도의 S2에서 공급 | **해결** |
+![](p012-006.jpg)
 
-최종적으로는 배터리와 벅부스트 컨버터로 전원을 공급할 예정이라, 지금은 임시방편으로 이렇게 쓰고 있다.
+이렇게 생김. 난잡하지만 일단은 동작하는 게 우선이니.
 
-## 문제 4: 좌표 튐 (간섭)
+잘 동작한다.
 
-ESP32가 가까이 있으면 좌표값이 달라지거나 튀는 현상이 생겼다. ESP32의 Wi-Fi 신호와 간섭이 생기는 것으로 추정했고, 점퍼선으로 15cm 정도 떨어뜨리자 사라졌다.
+좌표가 튀는 것처럼 보이는 건 본인 커버리지를 벗어나서 그럼.
 
-## 노이즈 필터
+## 기타 이모저모
 
-BU04는 산업용이 아닌 개발용 모듈이라 정밀도가 높지 않고, 출력하는 좌표가 raw 값이라 노이즈와 튐이 심하다. 그래서 먼저 이상치를 제거하고, 부드럽게 움직이도록 필터를 적용해야 한다. 대표적인 방법은 지수이동평균과 칼만 필터다.
+BU04 3개를 ESP32 S3에 묶고 전원 공급까지 하는 상태에서 웹서버를 돌려버리니까,
 
-**지수이동평균(EMA)**
+![](p013-008.jpg)
+![](p013-012.jpg)
+
+자꾸 이렇게 WiFi 연결에서 재부팅되는 현상이 반복됨.
+
+처음엔 처리 속도 한계인 줄 알고 새로고침 빈도도 늘려보고,
+USB UART랑 부팅 시 충돌하는 줄 알고 외부 전원으로 공급도 해봤는데 동일한 증상.
+
+ESP32가 보내주는 전원 공급이 부족하다고 판단해서 ESP32 S3에는 UART만 물려주고,
+전원 공급은 나머지 ESP32 S2로 해줬더니 현상이 해결됨.
+
+이건 어차피 나중에 배터리 + 벅부스트로 전원 공급해주면 될 테니깐 일단은 임시방편으로 이렇게 사용함.
+
+그리고 ESP32가 근처에 있으면 자꾸 좌표값이 달라지거나 튀는 현상이 발생함.
+
+ESP32가 뿜는 WiFi 대역이랑 간섭이 나서 그러는 듯.
+
+점퍼선으로 한 15cm 정도 띄워주었더니 사라짐.
+
+## 필터
+
+이게 산업용보단 개발용 모듈이고, 그리 정밀하지 않다 보니
+뱉어내는 좌표값이 Raw 자체라 굉장히 노이즈나 간섭이 많이 발생해서 데이터가 튀는 현상이 보임.
+
+따라서 부드럽게 이동하도록 필터 알고리즘을 짜주어야 함.
+
+먼저 튀는 걸 잡기 위해서 이상치를 지우고, 필터를 사용해야 함.
+
+필터엔 대표적으로 지수 이동 평균이나 칼만 필터 등이 있음.
+
+지수 이동 평균은 생각보다 원리가 단순함.
 
 ```text
-y = a · x_현재 + (1 − a) · y_이전      (a: 평활 계수)
+y = x_현재 * a + X_이전 * (1 - a)
+(a는 평활계수)
 ```
 
-현재 값과 이전 출력에 가중치를 줘서, 출력에 현재 값뿐 아니라 이전 출력도 반영되게 한다.
+정말 간단히 말하면, 현재와 이전 값에 가중치(a)를 사용해서
+출력값에 현재뿐만 아니라 이전 출력치도 반영되게 함.
 
-**칼만 필터**
+칼만 필터도 가중치를 사용하여 추정치를 출력한다는 공통점이 존재함.
+
+다만 지수 이동 평균이 이전 값과 현재 값의 가중치를 사용했다면,
+칼만 필터는 측정치와 예상치에 가중치를 활용함.
 
 ```text
-y = x_예측 + K · (x_측정 − x_예측)
-K = P / (P + R)      (P: 예측 오차, R: 측정 오차)
+y = x_예측값 + K(x_측정값 - 예측값)
 ```
 
-가중치를 이용해 추정치를 낸다는 점은 EMA와 같지만, EMA가 이전 값과 현재 값에 가중치를 준다면 칼만 필터는 **측정치와 예측치**에 가중치를 준다. 예측 오차 P는 매 회차 갱신되고, 측정 오차 R은 센서 자체의 하드웨어 오차라 상수로 둔다.
+이때 칼만 이득 K
 
-칼만 필터를 적용해 봤는데 값이 이상하게 나온다. 측정 오차 설정에 문제가 있는 것 같아 더 조정해 봐야 한다.
+```text
+K = P / (P + R)
+```
 
-## 다음 단계
+측정 오차와 예측 오차를 활용하여 칼만 이득을 도출함.
 
-- **커버리지 판단 알고리즘**: BU04는 각각 120도만 인식하고 범위를 벗어나면 노이즈만 출력한다. 현재 Tag가 어느 Anchor의 영역에 있는지 판단해서 해당 모듈의 데이터를 쓰도록 해야 한다. 관건은 두 영역이 겹치는 구간과 음영 구간을 어떻게 처리하느냐다.
-- 칼만 필터 튜닝
-- 배터리와 벅부스트 컨버터로 전원부 정리
-- LED 디스플레이, 케이스와 통합
+예측 오차는 매 회차마다 갱신되지만, 측정 오차는 센서 자체의 하드웨어 오차라서 상수 취급.
 
-목표는 점점 커지는데 아직 완성된 결과물은 없다. 하나라도 빨리 완성해야겠다.
+이게 칼만 필터를 사용한 건데, 측정 오차에 문제가 있는 건지
+뭔가 값이 이상함. 좀 더 만져봐야 할 듯.
+
+## 이제 해야 할 것
+
+**판단 알고리즘**
+
+앞서 말했듯, BU04는 개당 120도의 커버리지만 지원하고
+그 범위를 넘어가 버리면 인식하지 못하고 노이즈만 출력해대므로,
+본인의 지원 영역을 벗어나면 다음 BU04 데이터를 받아오도록 알고리즘을 짜야 됨.
+
+문제는 두 영역 사이의 겹치는 구간이나, 음영 지역들을 어떻게 처리하냐에 달림.
+
+이건 차근차근.
+
+하다 보니까 점점 목표는 모닝에서 롤스로이스가 되어가는데
+결과물은 딱히 없는 것 같네.
+
+하나라도 빨리 완성을 해야...
 
 ![](p015-016.jpg)

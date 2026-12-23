@@ -1,75 +1,127 @@
 ---
-title: "[UWB 5] INIT FAILED와의 2주, 그리고 PDOA 모드"
+title: "[UWB] 5. 마인크래프트 나침반 - INIT FAILED와 PDOA"
 date: 2026-02-21T21:35:00+09:00
 draft: false
-summary: "기기 ID를 바꾸면 부팅에 실패하던 문제의 원인은 VDD1 미연결이었다. 이후 PDOA 모드와 UART2 출력까지 확인했다."
+summary: "2주 동안 INIT FAILED와 씨름함. 원인은 VDD1에 전원을 안 넣어서였음."
 tags: ["uwb", "bu04", "pdoa", "troubleshooting"]
 series: ["UWB Compass"]
 series_order: 6
 ---
 
-ESP32와 BU04 사이의 통신에는 성공했지만, BU04에 기기 정보를 저장하는 과정에서 계속 오류가 났다. 이걸 해결하는 데 2주 정도 걸렸다. 스펙시트와 명령어셋 설명이 불친절해서 참고할 자료가 거의 없었다.
+한동안 트러블슈팅으로 곤욕을 좀 치름.
 
-## 문제: SETCFG 후 INIT FAILED
+일단 ESP32와 BU04 간의 통신엔 성공했지만, BU04에 기기 정보를 저장하는 과정에서 계속 오류를 뱉어내는 거임.
+이거 해결한다고 2주 정도 쓴 듯.
+스펙시트나 명령어셋도 굉장히 불친절하게 서술해 놓아서 참고할 만한 자료가 거의 없음. ㅠㅠ
 
-기기 ID는 `SETCFG` 명령으로 설정한다.
+일단 명령어셋을 따라서 설정해보았음.
 
-```text
-AT+SETCFG=<기기ID>,<역할>,<채널>,<Rate>
-```
+> 첨부파일: BU03_BU04_AT_command_en_v1.0.6.pdf
 
-기본 기기 ID는 65535다. 문제는 ID를 다른 값으로 바꾸면 `OK` 다음에 `INIT FAILED`를 반복하면서 부팅에 실패하고, 이후로는 아무것도 입력할 수 없다는 점이었다.
-
-![SETCFG 이후 INIT FAILED 반복](p030-034.jpg "SETCFG 이후 INIT FAILED 반복")
-
-시도해 본 것들은 이렇다.
-
-- `AT+SAVE`를 같은 줄에 붙여 보내면 `INIT FAILED`는 뜨지 않지만, 변경한 정보가 저장되지 않는다.
-- `UWBMODE`를 바꿔봐도 같았다.
-- ID를 기본값(65535)으로 두면 저장은 되지만, 모듈끼리 통신하지 않는다.
-
-납땜하다가 내부 핀이 떨어진 줄 알았다. 제조사 [포럼](https://bbs.ai-thinker.com/)에 영어로 질문을 올리고 중국어로 메일도 보냈지만 답이 없었다. [Core Electronics의 UWB 가이드](https://core-electronics.com.au/guides/getting-started-with-ultra-wideband-and-measuring-distances-arduino-and-pico-guide/)도 찾아봤는데, 이 설정 방법대로라면 통신이 되는 게 정상이었다.
-
-## 원인: VDD1 미연결
-
-ESP32 브릿지 대신 USB-TTL 변환기로 PC와 직접 통신해 보려고 예시 회로도를 자세히 보다가 원인을 찾았다. **3.3V 외에 VDD1에도 전원을 인가해야 했다.**
-
-![BU04 예시 회로도: VDD1](p032-037.jpg "BU04 예시 회로도: VDD1")
-
-지금까지는 STM32에만 전원이 들어가고 DWM3000 칩에는 전원이 들어가지 않아서 부팅에 계속 실패했던 것이다. VDD1을 추가로 납땜하고 전원을 병렬로 연결했다.
-
-![ID 설정 후 정상 저장](p033-039.jpg "ID 설정 후 정상 저장")
-
-정상적으로 저장되고, 모듈 간 거리도 출력된다.
-
-![거리 측정 결과](p033-041.jpg "거리 측정 결과")
-
-## TWR에서 PDOA로
-
-지금 동작한 건 TWR(Two-Way Ranging), 즉 단순 거리 측정 모드다. 나침반에 필요한 건 **PDOA(Phase Difference of Arrival)**, 위상차를 이용한 각도 측정이다.
-
-PDOA 설정 명령어는 명령어셋 문서에 거의 설명이 없었는데, 제조사 공식 위키(Feishu 문서)에서 방법을 찾았다. 양쪽 모듈의 기기 ID를 설정하고, UWB 모드를 PDOA로 바꾼 다음 저장하면 된다.
+기기 ID를 저장하는 명령어는 SETCFG를 통해 이루어짐.
 
 ```text
-AT+SETCFG  →  AT+SETUWBMODE  →  AT+SAVE
+AT+SETCFG=기기ID,역할,채널,Device Rate(뭔지 잘 모르겠음)
 ```
 
-양쪽 모드를 바꾸면 Tag 쪽에서는 아직 바인딩이 안 되어 에러가 계속 출력되고(위키에 따르면 정상), Anchor 쪽에서는 Tag를 찾았다고 표시된다. 여기서 Anchor에 `AT+ADDTAG`를 보내면 에러가 멈추고 둘이 바인딩된다.
+기본적인 기기 ID는 65535로 설정되어 있음.
 
-![Anchor에 ADDTAG](p034-045.jpg "Anchor에 ADDTAG")
-![바인딩 완료](p034-047.jpg "바인딩 완료")
+문제는 SETCFG로 기기 ID를 임의로 설정할 경우, 자꾸 INIT FAILED를 뱉어내면서 부팅을 실패함.
+AT+SAVE를 같은 라인에 줘도 안 되고, UWBMODE를 바꿔봐도 안 되길래 납땜하다가 내부 핀이 떨어진 줄 알았음.
 
-## 위치 데이터가 안 나오는 문제
+본사 블로그에 글도 써보고 중국어로 메일도 보내봤는데 답을 안 함 ㅋㅋ...
 
-위키에는 JSON 형식으로 위치 정보를 출력한다고 되어 있었지만, 아무리 설정을 바꿔도 그런 출력이 나오지 않았다.
+![](p030-034.jpg)
 
-그러다 앞의 Core Electronics 글이 떠올랐다. BU04에는 **UART가 2개** 있고, 지금 연결해 둔 UART1은 설정용, **UART2(PA2/PA3)는 데이터 출력용**이었다.
+호주 테크 납품업체 블로그 글도 찾아보았는데, 이 방법으로 통신이 되어야 정상임.
 
-![PA2/PA3 = USART2](p035-049.jpg "PA2/PA3 = USART2")
- Anchor의 UART2를 추가로 납땜하고 시리얼 모니터를 확인하니 정상적으로 값이 나왔다.
+- [bbs.ai-thinker.com](https://bbs.ai-thinker.com/) (본사 블로그)
+- [Getting Started With Ultra-Wideband & Measuring Distances | Arduino & Pico Guide](https://core-electronics.com.au/guides/getting-started-with-ultra-wideband-and-measuring-distances-arduino-and-pico-guide/) (호주 납품업체 블로그)
 
-![UART2에서 출력되는 위치 데이터](p036-051.jpg "UART2에서 출력되는 위치 데이터")
+> i've bought the BU04 on board model and i'm using it with esp32 s2 through uart(rx,tx). i succeeded at communicating with serial monitor, but after i tried to set SETCFG, i just throwing INIT FAILED.
+> AT+SETCFG AT+SAVE -> as one line, it dosen't show INIT FAILED, but i does not save changed information.
+>
+> ```text
+> AT+SETCFG
+> -> setcfg ID:1, Role:1, CH:1, Rate:1
+> 21:14:52.219 -> OK
+> 21:14:52.219 -> INIT FAILED INIT FAILED....
+> ```
+>
+> i can't type anything. if i don't change the ID(65535), it successfully saves information but it does not communicate each other. i dont know whats the problem
 
-이제 회로도를 마무리하고 코딩만 하면 된다.
+그래서 일단 ESP32를 브릿지로 통신하는 중인데, 본사 블로그를 보니까 자체적으로 USB가 달린 모델로 윈도우에 직접 꽂아서 사용하길래, USB to TTL 모뎀을 구매해서 직접 통신을 해보려고 하였음.
+
+근데 예시 회로도를 자세히 들여다보니까,....
+
+3.3V 외에도 VDD1에 전원을 인가해주어야 함...
+
+이걸 몰라서 계속 삽질해 왔던 거. STM32에만 전원이 들어오고
+
+![](p032-037.jpg)
+
+DWM3000에는 전원이 들어오지 않아서 계속 부팅에 실패했던 거임.
+
+추가로 납땜하고 전원을 병렬 처리해주었음.
+
+ㅎ
+
+![](p033-039.jpg)
+
+정상적으로 저장되는 것을 볼 수 있음.
+
+![](p033-041.jpg)
+
+모뎀 간 거리 정보도 정상적으로 뱉어내는 것을 볼 수 있음.
+
+문제는 이건 TWR, 단순 거리 측정 모드이고 내가 필요한 것은 PDOA를 활용한 각도 측정임.
+
+그리고 PDOA 설정 명령어는 명령어셋에 정말정말 불친절하게 서술되어 있음. 이럴 거면 뭐 하러 썼나 싶을 정도로.
+
+그래서 한참 뒤지다 보니까, 본사 공식 위키(Feishu Docs)를 발견하였음.
+
+여기에 PDOA 모드 설정 방법이 서술되어 있음.
+
+양쪽 기기 ID를 설정한 다음, UWBMODE를 PDOA로 바꾼 다음 저장해주면 된다고 함.
+
+```text
+AT+SETCFG -> AT+SETUWBMODE -> AT+SAVE
+```
+
+이렇게 양쪽 모드를 변경해주면, Tag 쪽에선 아직 바인딩이 안 되어서 에러가 계속 출력되고 (정상적이라고 위키에 쓰여 있음.)
+Anchor 쪽에선 Tag를 찾았다고 표시됨.
+
+그리고 위키에 나온 것 그대로 Anchor에게 ADDTAG를 주게 되면..
+
+에러가 멈추고 정상적으로 둘이 바인딩됨.
+
+![](p034-045.jpg)
+![](p034-047.jpg)
+
+근데 위키에는
+
+```text
+JS006C{"TWR":{"a16":"4096","R":115,"T":0,"D":76,"P":-123,"Xcm":-57,"Ycm":50,"O":408,"V":49152,"X":0,"Y":0,"Z":0}}
+```
+
+이런 형식으로 위치 정보를 뱉어낸다고 서술되어 있는데, 아무리 건드려도 이런 출력값을 뱉어내진 않음.
+
+그러다가 아까 호주 납품업체 블로그 글이 생각났음.
+
+기기에 UART 포트가 2개 있어, 지금 연결해놓은 UART1은 설정용, UART2는 정보 출력용이라고 함.
+
+(스펙시트. PA2, 3이 UART2)
+
+![](p035-049.jpg)
+
+그래서 Anchor에 UART2도 추가로 납땜해서 시리얼 모니터를 봤더니..
+
+![](p036-051.jpg)
+
+ㅎ
+
+정상적으로 값이 출력되는 것을 볼 수 있음.
+
+이제 회로도 마저 짜고 코딩만 남은 듯 ㅎ
 
 ![](p037-053.jpg)
